@@ -32,7 +32,7 @@
 import { SECTIONS, findSection, findKind } from './schema.js';
 import { uid, todayStr, isDateStr, isMonthDayStr, daysBetween, birthdayInfo, dayNum } from './util.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const SOFT_LIMIT = 100;
 
 const DB_NAME = 'friend-crm';
@@ -40,6 +40,70 @@ const STORE = 'kv';
 const LS_PREFIX = 'friend-crm:';
 
 const DEFAULT_SETTINGS = { lastExportAt: null, pin: null, lockOnLaunch: false, sortMode: 'name', lastKind: null, recentKinds: [], collapsed: {} };
+
+// 舊（v2）sec/kind → 新（v3）[sec, kind, 標籤?]
+const LEGACY_MAP = {
+  'topic/interest': ['hobby', 'topic'],
+  'topic/talked': ['chat', 'talked'],
+  'mine/never': ['value', 'never'],
+  'mine/topicno': ['value', 'never', '雷話題'],
+  'hobby/sport': ['hobby', 'play', '運動'],
+  'hobby/collect': ['hobby', 'play', '收藏'],
+  'hobby/cook': ['hobby', 'play', '做菜'],
+  'hobby/nature': ['hobby', 'play', '自然'],
+  'hobby/otherhobby': ['hobby', 'play'],
+  'value/report': ['value', 'space', '報備'],
+  'value/goout': ['value', 'space', '出門意願'],
+  'value/othervalue': ['value', 'care'],
+  'basic/zodiac': ['basic', 'basic', '星座'],
+  'basic/origin': ['basic', 'basic', '出生成長地'],
+  'basic/parents': ['basic', 'family', '父母'],
+  'work/job': ['basic', 'job'],
+  'work/proud': ['basic', 'work', '成就感'],
+  'work/status': ['basic', 'work', '現況'],
+  'love/past': ['social', 'past'],
+  'love/view': ['social', 'view'],
+  'love/miles': ['social', 'miles'],
+  'life/routine': ['person', 'habit', '作息'],
+  'life/clean': ['person', 'habit', '清潔'],
+  'life/habit': ['person', 'habit'],
+  'life/body': ['person', 'body'],
+  'life/weak': ['person', 'weak'],
+  'money/finance': ['basic', 'big', '財務分攤'],
+  'money/pet': ['basic', 'big', '寵物'],
+  'money/big': ['basic', 'big'],
+};
+let migratedCount = 0;
+
+function migrateEntry(e) {
+  if (!e || typeof e !== 'object') return e;
+  if (findKind(e.sec, e.kind)) return e;
+  const m = LEGACY_MAP[`${e.sec}/${e.kind}`];
+  if (!m) return e;
+  const [sec, kind, tag] = m;
+  let detail = typeof e.detail === 'string' ? e.detail : (e.detail == null ? '' : String(e.detail));
+  if (tag && !detail.startsWith(tag)) detail = tag + (detail ? '｜' + detail : '');
+  migratedCount++;
+  return { ...e, sec, kind, detail };
+}
+
+function migrateKindKey(k) {
+  if (typeof k !== 'string') return null;
+  const [s, kd] = k.split('/');
+  if (findKind(s, kd)) return k;
+  const m = LEGACY_MAP[k];
+  return m && findKind(m[0], m[1]) ? `${m[0]}/${m[1]}` : null;
+}
+function migrateSettings(s) {
+  let changed = false;
+  const rk = Array.isArray(s.recentKinds) ? s.recentKinds : [];
+  const nrk = [...new Set(rk.map(migrateKindKey).filter(Boolean))].slice(0, 5);
+  if (JSON.stringify(nrk) !== JSON.stringify(s.recentKinds)) { s.recentKinds = nrk; changed = true; }
+  const lk = s.lastKind ? migrateKindKey(s.lastKind) : null;
+  if (lk !== (s.lastKind ?? null)) { s.lastKind = lk; changed = true; }
+  if (!s.collapsed || typeof s.collapsed !== 'object' || Array.isArray(s.collapsed)) { s.collapsed = {}; changed = true; }
+  return changed;
+}
 
 const state = { people: [], meetups: [], settings: { ...DEFAULT_SETTINGS }, storageKind: 'idb' };
 const subs = new Set();
@@ -97,9 +161,14 @@ export async function init() {
   catch { db = null; state.storageKind = 'localStorage'; }
   try {
     const [p, m, s] = await Promise.all([load('people'), load('meetups'), load('settings')]);
+    migratedCount = 0;
     state.people = Array.isArray(p) ? p.map(sanitizePerson).filter(Boolean) : [];
+    const didMigrate = migratedCount > 0;
     state.meetups = Array.isArray(m) ? m.map(sanitizeMeetup).filter(Boolean) : [];
     state.settings = { ...DEFAULT_SETTINGS, ...(s && typeof s === 'object' ? s : {}) };
+    const setChanged = migrateSettings(state.settings);
+    if (didMigrate) save('people', state.people);
+    if (setChanged) save('settings', state.settings);
   } catch (e) { console.warn('load failed', e); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch { /* ignore */ }
   syncLastMet();
@@ -120,6 +189,7 @@ function sanitizeFlags(f) {
 }
 function sanitizeEntry(e) {
   if (!e || typeof e !== 'object') return null;
+  e = migrateEntry(e);
   const sec = str(e.sec, 40), kind = str(e.kind, 40);
   if (!findKind(sec, kind)) return null;
   const text = str(e.text, 20000);
@@ -436,7 +506,7 @@ export function setSettings(patch) {
 
 /* ---------- export / import ---------- */
 export function exportData() {
-  return { app: 'friend-crm', version: 2, exportedAt: new Date().toISOString(), people: JSON.parse(JSON.stringify(state.people)), meetups: JSON.parse(JSON.stringify(state.meetups)) };
+  return { app: 'friend-crm', version: 3, exportedAt: new Date().toISOString(), people: JSON.parse(JSON.stringify(state.people)), meetups: JSON.parse(JSON.stringify(state.meetups)) };
 }
 export function markExported() { setSettings({ lastExportAt: new Date().toISOString() }); }
 export function needsBackup() {
@@ -450,7 +520,7 @@ export function needsBackup() {
 function convertV1Person(p) {
   if (!p || typeof p !== 'object') return p;
   const entries = Array.isArray(p.entries) ? [...p.entries] : [];
-  const map = [['topics', 'topic', 'interest'], ['likes', 'food', 'like'], ['dislikes', 'food', 'dislike'], ['values', 'value', 'care']];
+  const map = [['topics', 'hobby', 'topic'], ['likes', 'food', 'like'], ['dislikes', 'food', 'dislike'], ['values', 'value', 'care']];
   for (const [key, sec, kind] of map) {
     if (Array.isArray(p[key])) p[key].forEach(t => {
       const text = typeof t === 'string' ? t : (t && typeof t.text === 'string' ? t.text : '');

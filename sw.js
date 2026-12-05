@@ -3,7 +3,7 @@
 // - 攔截 ./cal/{id}.ics?d=base64url(ics) 回傳 text/calendar（最先處理）
 // - 導覽請求離線回傳 ./index.html
 // - message 'SKIP_WAITING' → skipWaiting
-const CACHE = 'friend-crm-v2';
+const CACHE = 'friend-crm-v3';
 const ASSETS = [
   './',
   './index.html',

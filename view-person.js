@@ -6,11 +6,11 @@ import { h, frag, relTime, birthdayLabel, todayStr, debounce, formatDT, parseDat
 import { toast, openSheet, iconBtn, btn, avatar, chip, field, dateInput, haptic, reducedMotion } from './ui.js';
 import { openPersonEditor } from './view-people.js';
 
-const TOP4 = [['food', 'like', '😋', '愛吃'], ['food', 'dislike', '🙅', '不愛吃'], ['topic', 'interest', '💬', '話題'], ['value', 'care', '💛', '重視的事']];
+const TOP4 = [['food', 'like', '😋', '愛吃'], ['food', 'dislike', '🙅', '不愛吃'], ['hobby', 'topic', '💬', '話題'], ['value', 'care', '💛', '重視']];
 const TOP4_KEYS = new Set(TOP4.map(t => `${t[0]}/${t[1]}`));
-const OPEN_DEFAULT = new Set(['topic', 'food', 'mine', 'value']);
-const PRIVATE_SECS = new Set(['love', 'intimate']);
-const STRUCT = new Set(['job', 'friend', 'quote', 'miles', 'escalate']);
+const OPEN_DEFAULT = new Set(['food', 'hobby', 'value']);
+const PRIVATE_SECS = new Set(['intimate']);
+const STRUCT = new Set(['job', 'friend', 'quote', 'miles', 'escalate', 'past', 'view', 'opinion']);
 const FLAG_ORDER = ['unsure', 'private', 'danger', 'allergy'];
 
 const go = hash => { location.hash = hash; };
@@ -153,7 +153,12 @@ export function render(container, params = {}) {
     if (al.length) alertBox.append(h('div', { class: 'alert-band', 'data-testid': 'alert-band', role: 'note', 'aria-label': '過敏與地雷' }, al.map(entryChip)));
 
     const col = (store.getSettings().collapsed || {})[pid] || {};
-    const isOpen = s => (s.id in col) ? !col[s.id] : OPEN_DEFAULT.has(s.id);
+    const isPrivSec = (s, es) => PRIVATE_SECS.has(s.id) || (es.length > 0 && es.every(e => e.flags.private));
+    const isOpen = (s, es) => {
+      if (s.id in col) return !col[s.id];
+      if (isPrivSec(s, es)) return false;
+      return OPEN_DEFAULT.has(s.id) || p.entries.length <= 10;
+    };
     const toggle = (s, open) => {
       const all = store.getSettings().collapsed || {};
       store.setSettings({ collapsed: { ...all, [pid]: { ...(all[pid] || {}), [s.id]: open } } });
@@ -165,7 +170,7 @@ export function render(container, params = {}) {
       if (!all.length) { empty.push(s); continue; }
       const vis = unsureOnly ? all.filter(e => e.flags.unsure) : all;
       if (unsureOnly && !vis.length) continue;
-      const open = isOpen(s);
+      const open = isOpen(s, all);
       const body = open ? h('div', { class: 'section-body' }, s.kinds.map(k => {
         let es = store.entriesOf(p, s.id, k.id);
         if (unsureOnly) es = es.filter(e => e.flags.unsure);
@@ -177,7 +182,7 @@ export function render(container, params = {}) {
           h('button', { class: 'section-toggle', type: 'button', 'data-testid': 'section-toggle', 'aria-expanded': String(open), onclick: () => toggle(s, open) },
             h('span', { class: 'section-icon', 'aria-hidden': 'true' }, s.icon),
             h('span', { class: 'section-label' }, s.label),
-            h('span', { class: 'section-count' }, PRIVATE_SECS.has(s.id) && !open ? `🔒 ${vis.length} 筆` : String(vis.length)),
+            h('span', { class: 'section-count' }, isPrivSec(s, all) && !open ? `🔒 ${vis.length} 筆` : String(vis.length)),
             h('span', { class: 'section-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸')),
           iconBtn('＋', `在${s.label}新增`, () => {
             const r = store.recentKinds().find(x => x.sec === s.id);
@@ -231,7 +236,7 @@ export function openAdd(pid, init = {}) {
     body.replaceChildren(frag(
       h('div', { class: 'kind-top4' }, TOP4.map(([sec, kind, icon, label]) => kb(sec, kind, label, icon, true))),
       rec.length ? h('div', { class: 'kind-group' }, h('div', { class: 'kind-group-title' }, '🕘 最近'),
-        h('div', { class: 'kind-pills' }, rec.map(r => kb(r.sec, r.kind, findKind(r.sec, r.kind).label, findSection(r.sec).icon)))) : null,
+        h('div', { class: 'kind-pills' }, rec.filter(r => findKind(r.sec, r.kind)).map(r => kb(r.sec, r.kind, findKind(r.sec, r.kind)?.label || r.kind, findSection(r.sec)?.icon || '')))) : null,
       SECTIONS.map(sec => {
         const ks = sec.kinds.filter(k => !TOP4_KEYS.has(`${sec.id}/${k.id}`));
         if (!ks.length) return null;
@@ -244,6 +249,7 @@ export function openAdd(pid, init = {}) {
 
   function step2() {
     const sec = findSection(cur.sec), k = findKind(cur.sec, cur.kind);
+    if (!sec || !k) { step1(); return; }
     const isQuote = k.id === 'quote';
     const structured = isStructured(k);
     let more = !!(k.timeline || isQuote);
@@ -348,7 +354,7 @@ export function openEntryEditor(pid, eid) {
   }
 
   const s = openSheet({
-    title: k ? `${findSection(e.sec).icon} ${k.label}` : '編輯',
+    title: k ? `${findSection(e.sec)?.icon || ''} ${k.label}` : '編輯',
     testid: 'entry-edit-sheet',
     content: h('form', { class: 'form', onsubmit: ev => { ev.preventDefault(); save(); } },
       field('內容', text), field('補充說明', detail), field('日期／期間', when),
